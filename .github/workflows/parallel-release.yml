@@ -88,6 +88,9 @@ jobs:
           path: source
           fetch-depth: 1
 
+      - name: Check out leveldb + snappy submodules
+        run: git -C source submodule update --init --recursive iq80-leveldb/upstream snappy-java/upstream
+
       - name: Apply Parallel identity patch
         env:
           PARALLEL_APPLICATION_ID: ${{ vars.PARALLEL_APPLICATION_ID || 'app.gamenative.parallel' }}
