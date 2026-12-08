@@ -19,6 +19,7 @@ import app.gamenative.events.SteamEvent
 import app.gamenative.service.SteamService
 import app.gamenative.service.SteamService.Companion.getAppDirName
 import app.gamenative.service.SteamService.Companion.getAppInfoOf
+import app.gamenative.ui.STEAM_EMULATOR_ARCHIVE
 import app.gamenative.ui.component.TIMEOUT_SHOW_OFFLINE_OPTION_SECONDS
 import app.gamenative.workshop.compatibility.SlayTheSpireModTheSpireCompatibility
 import com.winlator.container.Container
@@ -63,7 +64,7 @@ object SteamUtils {
      * Matches GOG/Epic/Amazon AuthManager.hasStoredCredentials convention.
      */
     fun hasStoredCredentials(): Boolean =
-        PrefManager.username.isNotEmpty() && PrefManager.refreshToken.isNotEmpty()
+        PrefManager.username.isNotEmpty() && PrefManager.hasRefreshToken
 
     // fall back at the same moment the banner would offer "Continue Offline".
     const val STEAM_LOGIN_AWAIT_MS: Long = TIMEOUT_SHOW_OFFLINE_OPTION_SECONDS * 1000L
@@ -375,7 +376,10 @@ object SteamUtils {
         val container = ContainerUtils.getContainer(context, appId)
         val steamRootDir = File(container.getRootDir(), ".wine/drive_c/Program Files (x86)/Steam")
 
-        if (MarkerUtils.hasMarker(appDirPath, Marker.STEAM_COLDCLIENT_USED) && File(container.getRootDir(), ".wine/drive_c/Program Files (x86)/Steam/steamclient_loader_x64.exe").exists()) {
+        val archiveMarker = File(steamRootDir, ".gamenative_coldclient")
+        if (MarkerUtils.hasMarker(appDirPath, Marker.STEAM_COLDCLIENT_USED) && File(steamRootDir, "steamclient_loader_x64.exe").exists() &&
+            archiveMarker.exists() && archiveMarker.readText().trim() == STEAM_EMULATOR_ARCHIVE
+        ) {
             syncSteamInputActionSets(container, steamAppId, File(steamRootDir, "steam_settings").toPath())
             return
         }
@@ -393,12 +397,13 @@ object SteamUtils {
         }
 
         val imageFs = ImageFs.find(context)
-        val downloaded = File(imageFs.getFilesDir(), "experimental-drm-20260116.tzst")
+        val downloaded = File(imageFs.getFilesDir(), STEAM_EMULATOR_ARCHIVE)
         TarCompressorUtils.extract(
             TarCompressorUtils.Type.ZSTD,
             downloaded,
             imageFs.getRootDir(),
         )
+        archiveMarker.writeText(STEAM_EMULATOR_ARCHIVE)
         putBackSteamDlls(appDirPath)
         restoreUnpackedExecutable(context, steamAppId)
 
@@ -546,6 +551,17 @@ object SteamUtils {
             exeCommandLine = sanitizedExeCommandLine,
         )
     }
+
+    /** Like Steam: a launch config's arguments only go to that config's own executable. */
+    internal fun launchConfigArguments(launchInfo: LaunchInfo?, exePath: String): String {
+        val info = launchInfo ?: return ""
+        val launchExe = normalizeLaunchExe(info.executable)
+        if (launchExe.isEmpty() || !normalizeLaunchExe(exePath).equals(launchExe, ignoreCase = true)) return ""
+        return info.arguments.trim()
+    }
+
+
+    private fun normalizeLaunchExe(path: String): String = path.replace('\\', '/').trim().trim('/')
 
     private fun sanitizeColdClientArgumentText(value: String): String =
         value.filter { char ->
@@ -830,7 +846,7 @@ object SteamUtils {
                 appendLine("\t\"buildid\"\t\t\"$buildId\"")
 
                 // Use the actual install directory name
-                val actualInstallDir = appInfo.config.installDir.ifEmpty { gameName }
+                val actualInstallDir = appInfo.config.installDir.takeIf { SteamService.isSafeAppDirName(it) } ?: gameName
                 appendLine("\t\"installdir\"\t\t\"${escapeString(actualInstallDir)}\"")
 
                 appendLine("\t\"LastOwner\"\t\t\"0\"")
@@ -919,9 +935,11 @@ object SteamUtils {
         }
     }
 
-    private fun escapeString(input: String?): String {
+    internal fun escapeString(input: String?): String {
         if (input == null) return ""
-        return input.replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+        // Backslash first: KeyValues text treats it as the escape character, so a CheckGuid path like
+        // Binaries\Win32\XComGame.exe must be written Binaries\\Win32\\XComGame.exe, as Steam writes it.
+        return input.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
     }
 
     private fun calculateDirectorySize(directory: File): Long {
@@ -1347,7 +1365,7 @@ object SteamUtils {
                 // Some games required this path to be setup for detecting dlc, e.g. Vampire Survivors
                 val gameDir = File(SteamService.getAppDirPath(steamAppId))
                 val gameName = gameDir.name
-                val actualInstallDir = appInfo.config.installDir.ifEmpty { gameName }
+                val actualInstallDir = appInfo.config.installDir.takeIf { SteamService.isSafeAppDirName(it) } ?: gameName
                 appendLine()
                 appendLine("[app::paths]")
                 appendLine("$steamAppId=./steamapps/common/$actualInstallDir")
